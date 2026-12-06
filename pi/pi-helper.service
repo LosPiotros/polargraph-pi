@@ -1,0 +1,13 @@
+[Unit]
+Description=Polargraph helper: GRBL $$ backup and plot history (reads CNCjs only)
+After=cncjs.service
+Wants=cncjs.service
+
+[Service]
+User=pi
+ExecStart=/usr/bin/python3 /home/pi/polargraph-tools/pi-helper.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
