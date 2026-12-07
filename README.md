@@ -60,7 +60,6 @@ Load it from your PowerShell profile (see [`README-tools.md`](tools/README-tools
 | `pi-backup` | copy `\\polargraph\gcode\backup` to the PC |
 | `pi-settings` | GRBL `$$` as CNCjs has it, recent changes, last plots |
 | `pi-plots [n]` | last *n* plots from the plot history |
-| `gcode-check [files]` | check G-code before plotting (default: newest file on the share) |
 | `pi-install-helper` | install or update pi-helper on the Pi |
 
 ## Secrets

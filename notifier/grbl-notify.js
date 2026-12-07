@@ -30,6 +30,8 @@ const TOPIC = process.env.NTFY_TOPIC || 'polargraph-CHANGE-ME-1234'; // pick som
 const CNCRC = process.env.CNCRC || path.join(os.homedir(), '.cncrc'); // has CNCjs's secret
 const MIN_GAP_MS = 30 * 1000;              // at most one notification per 30 s
 const LIST_EVERY_MS = 10 * 1000;           // how often to look for CNCjs opening the port
+const MAX_LINES = 20;                      // lines per push (ntfy cuts messages over 4 KB)
+const RESET_QUIET_MS = 5 * 1000;           // after a "reset mid-plot" push, skip the banner push
 // ---------------------------------------------------------------------------
 
 if (TOPIC.includes('CHANGE-ME')) {
@@ -56,6 +58,7 @@ let pending = [];
 let joined = false;     // listening to PORT through CNCjs
 let jobRunning = false;
 let connectErrorSent = false;
+let resetAlertAt = 0;   // when the last "reset mid-plot" push went out
 
 function push(title, message, priority) {
   const req = https.request({
@@ -80,8 +83,10 @@ function flush() {
   if (!pending.length) return;
   lastSent = Date.now();
   const isAlarm = pending.some((l) => /^ALARM/i.test(l));
+  const shown = pending.slice(0, MAX_LINES);
+  if (pending.length > MAX_LINES) shown.push(`... and ${pending.length - MAX_LINES} more`);
   push(isAlarm ? 'Polargraph ALARM' : 'Polargraph error',
-       pending.join('\n'), isAlarm ? 'urgent' : 'high');
+       shown.join('\n'), isAlarm ? 'urgent' : 'high');
   pending = [];
 }
 
@@ -192,6 +197,7 @@ socket.on('serialport:read', (data) => {
     report(line);
   } else if (/^\[Reset while moving/i.test(line)) {
     // firmware 20261206: reset mid-move, position lost, Uno locked in ALARM
+    resetAlertAt = Date.now();
     alert('Polargraph reset mid-plot', `${line} (around line ${lastReceived + 1}). ` +
           'Park the pen at home, then send $H.');
   } else if (/\$H'?\|'?\$X/.test(line) || /to unlock/i.test(line)) {
@@ -202,7 +208,8 @@ socket.on('serialport:read', (data) => {
   } else if (/^Grbl /.test(line)) {
     // Start-up banner: the Uno was reset. Older firmware then assumes the pen is at home;
     // the 20261206 build restores the saved position or locks (messages above).
-    if (jobRunning) alert('Polargraph reset', `The Uno reset during a job (around line ${lastReceived + 1}). ` +
+    const justReported = Date.now() - resetAlertAt < RESET_QUIET_MS;
+    if (jobRunning && !justReported) alert('Polargraph reset', `The Uno reset during a job (around line ${lastReceived + 1}). ` +
                           'Check where the pen is before going on.');
     else console.log(new Date().toISOString(), 'Uno reset:', line);
   }

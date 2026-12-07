@@ -3,3 +3,11 @@ __pycache__/
 *.bak
 node_modules/
 .env
+
+# outputs of the PowerShell toolbox (pi-check.txt, pi-backup copies of $$, plots, cncrc)
+data/
+pi/pi-check.txt
+pi/backup/
+# private values live in $HOME\.plotter-local.ps1, never here
+*.local.ps1
+.plotter-local.ps1

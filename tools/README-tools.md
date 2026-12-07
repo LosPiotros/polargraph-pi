@@ -1,42 +1,37 @@
 # Polargraph helper tools (2026-12-06)
 
 **[PS]** = Windows PowerShell. **[Pi]** = at the `pi@Polargraph:~ $` prompt.
-Files on your PC: `polargraph\tools\` (PC tools) and `polargraph\pi\` (things that go to the Pi).
+Files on your PC, in this repository: `tools\` (PC tools) and `pi\` (things that go to the Pi).
 None of these open the Uno's serial port.
 
 ## 17. PowerShell toolbox: set up once
-[PS], paste all 4 lines:
+[PS], in the folder of this repository (where `tools\` is), paste all 4 lines:
 ```
 Set-ExecutionPolicy -Scope CurrentUser RemoteSigned -Force
 if (-not (Test-Path $PROFILE)) { New-Item -ItemType File -Force $PROFILE | Out-Null }
-if (-not (Select-String -Quiet -Path $PROFILE -Pattern 'plotter-tools.ps1')) { Add-Content $PROFILE '. "%USERPROFILE%\Documents\polargraph\tools\plotter-tools.ps1"' }
+if (-not (Select-String -Quiet -Path $PROFILE -Pattern 'plotter-tools.ps1')) { Add-Content $PROFILE ". `"$PWD\tools\plotter-tools.ps1`"" }
 . $PROFILE; plotter-help
 ```
-The first line lets PowerShell load your own scripts (your profile). Every new PowerShell window now has these commands:
+The first line lets PowerShell load your own scripts (your profile); the third writes this folder's full path into it. Every new PowerShell window now has these commands.
+
+**Your own values:** the toolbox expects the Pi as `pi@polargraph` and keeps its outputs in `data\` here (ignored by git). To change either, create `$HOME\.plotter-local.ps1` (outside the repository, so it is never committed), for example:
+```
+$global:PolarPiHost  = 'pi@192.168.1.50'
+$global:PolarDataDir = "$HOME\Documents\polargraph-data"
+```
 
 | Command | What it does |
 |---|---|
 | `plotter-help` | the list below |
 | `pi` | SSH to the Pi. `pi uptime` runs one command |
-| `pi-check` | the 3-line Pi check in one go, saves `pi\pi-check.txt` |
+| `pi-check` | the 3-line Pi check in one go, saves `data\pi-check.txt` |
 | `pi-power` | under-voltage now / since boot, CPU MHz, temperature |
 | `pi-logs` / `pi-logs 100` | last log lines of CNCjs, grbl-notify and pi-helper |
 | `pi-reboot` | asks "pen parked at home?", then reboots the Pi |
-| `pi-backup` | copies `\\polargraph\gcode\backup` (cncrc, $$ backups, plot history) to `pi\backup` |
+| `pi-backup` | copies `\\polargraph\gcode\backup` (cncrc without the secret, $$ backups, plot history) to `data\backup` |
 | `pi-settings` | the $$ values CNCjs has, recent $$ changes, last plots |
 | `pi-plots` / `pi-plots 50` | plot history as a table |
-| `gcode-check` | checks the newest .gcode on the share; `gcode-check C:\path\file.gcode` for a given file |
 | `pi-install-helper` | installs or updates 19+20 on the Pi |
-
-## 18. G-code check and estimate
-Drag one or more `.gcode` files onto `tools\gcode-check.bat`, or use `gcode-check` in PowerShell.
-It shows size, position (work and machine mm), pen and travel distance, an estimated time, and where it ends.
-It also flags these as ERRORs:
-- moves outside the drawing area (error:33)
-- moves in the belt-tension no-go zone of firmware 20261206 (it only matters once that firmware is flashed)
-- G1 before any F, arcs, inches, relative moves, lines over 70 characters
-Warnings cover M3/M5 pen commands, M0 pauses, G92/G10 and non-ASCII text.
-It reuses the TSP art tool's time estimate and settings and assumes the live $$ (645 / 174.4 / F1200 / accel 100). Other values: `python gcode_check.py --m29 170 file.gcode` (see `--help`).
 
 ## 19 + 20. $$ backup and plot history (service on the Pi)
 Install once, [PS] (asks for the Pi password once):

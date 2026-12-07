@@ -13,11 +13,11 @@ Before any item that says "reboot" or restarts CNCjs, park the pen at home: when
 Park the pen at home first, because the Uno resets when CNCjs reconnects. Reboot the Pi your usual way, then wait about 1 minute (boot takes ~55 s).
 
 ## Step 2: run the check (3 lines, [PS])
-`pi-check.sh` is already in `%USERPROFILE%\Documents\polargraph\pi\`. It is read-only and never opens the Uno's port. It asks for the Pi password once; press Enter to skip, and root-only checks then show as not done. Paste into PowerShell:
+`pi-check.sh` is in this repository's `pi\` folder. It is read-only and never opens the Uno's port. It asks for the Pi password once; press Enter to skip, and root-only checks then show as not done. Paste into PowerShell:
 ```
-scp "%USERPROFILE%\Documents\polargraph\pi\pi-check.sh" pi@polargraph:~/
+scp "pi\pi-check.sh" pi@polargraph:~/
 ssh -t pi@polargraph "bash ~/pi-check.sh"
-scp pi@polargraph:~/pi-check.txt "%USERPROFILE%\Documents\polargraph\pi\pi-check.txt"
+scp pi@polargraph:~/pi-check.txt "data\pi-check.txt"
 ```
 Each line prints `OK` / `NO` / `WARN` / `info`. It covers power, your three changes, grbl-notify, the Uno and CNCjs, and items 1-11 below. `NO` on an item you didn't pick is expected. Tell me when it's done; I'll read `pi-check.txt` from your folder.
 

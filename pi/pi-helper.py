@@ -44,7 +44,8 @@ PLOTS = os.path.join(BACKUP, 'plots.csv')
 POLL_S = float(os.environ.get('POLL_S', '1'))
 HTTP_PORT = int(os.environ.get('HTTP_PORT', '8001'))
 GCODE_DIR = os.environ.get('GCODE_DIR', os.path.join(HOME, 'gcode'))
-# $$ values that must not change (PROJECT_STATE section 2); the status page shows any difference
+# $$ values that must not change (PROJECT_STATE section 2); the status page shows any difference.
+# On the PC, tools\check_machine_values.py checks this list against PROJECT_STATE.
 EXPECTED = {'$1': 255, '$3': 0, '$28': 645, '$29': 174.4, '$100': 80, '$101': 80,
             '$110': 1200, '$111': 1200, '$120': 100, '$121': 100}
 SERVICES = ('cncjs', 'grbl-notify', 'pi-helper')
@@ -191,6 +192,7 @@ def fmt_dur(sec):
 
 
 END_SLACK = 30      # lines still in GRBL's buffers when CNCjs rewinds; within this of the end = finished
+MISS_LIMIT = 30     # failed API polls in a row (30 s or more) before a running plot is logged as cut off
 
 
 class PlotTracker:
@@ -204,6 +206,20 @@ class PlotTracker:
         self.last_state = ''
         self.note = ''
         self.finished_seen = False
+        self.misses = 0
+
+    def _add_note(self, text):
+        self.note = (self.note + '; ' if self.note else '') + text
+
+    def missed(self, now):
+        """The CNCjs API did not answer this poll. One miss (a slow Pi, a timeout) says nothing
+        about the plot, so only a long outage ends the record."""
+        if self.key is None:
+            return
+        self.misses += 1
+        if self.misses >= MISS_LIMIT:
+            self._add_note(f'CNCjs not reachable for {MISS_LIMIT} polls')
+            self.finish(now)
 
     def finish(self, now):
         i = self.info
@@ -223,12 +239,15 @@ class PlotTracker:
         self.__init__()
 
     def update(self, status, now):
+        """status: CNCjs's answer for the open port, or None when CNCjs answered but has no port
+        open. (A poll that got no answer at all goes to missed() instead.)"""
+        self.misses = 0
         key, info = job_view(status)
         if self.key is not None:
             running = key == self.key and info['state'] in ('running', 'paused')
             if not running:
                 if status is None:
-                    self.note = (self.note + '; ' if self.note else '') + 'CNCjs or port went away'
+                    self._add_note('serial port closed')
                 self.finish(now)              # ended, stopped, rewound, replaced or port closed
             else:
                 if info['state'] == 'paused' and self.last_state != 'paused':
@@ -506,11 +525,12 @@ def start_status_page():
 
 # ---------------------------------------------------------------- main
 def status_report():
+    reached = True
     try:
         st = first_port(controllers(read_secret()))
     except Exception as e:
         print('CNCjs: not reachable (' + str(e) + ')')
-        st = None
+        st, reached = None, False
     if st:
         key, info = job_view(st)
         print('CNCjs port:', st.get('port'), '| workflow:', (st.get('workflow') or {}).get('state'))
@@ -519,7 +539,7 @@ def status_report():
         vals = grbl_settings(st)
         print('Settings CNCjs has:', ' '.join(f'{k}={v}' for k, v in
                                                sorted(vals.items(), key=lambda kv: int(kv[0][1:]))) or '(none)')
-    elif st is None:
+    elif reached:
         print('CNCjs has no serial port open.')
     print('\nLast settings changes (' + os.path.join(SETTINGS_DIR, 'changes.log') + '):')
     try:
@@ -559,12 +579,15 @@ def run():
                 log('CNCjs not reachable:', e)
             down, st, secret = True, None, None
         try:
-            if st:
-                vals = grbl_settings(st)
-                if vals and settle.complete(vals):
-                    for c in save_settings(vals, now):
-                        log('settings:', c)
-            tracker.update(st, now)
+            if down:
+                tracker.missed(now)           # no answer: don't end a plot over one slow poll
+            else:
+                if st:
+                    vals = grbl_settings(st)
+                    if vals and settle.complete(vals):
+                        for c in save_settings(vals, now):
+                            log('settings:', c)
+                tracker.update(st, now)
         except Exception as e:                  # never die on one bad answer
             log('error:', repr(e))
         time.sleep(POLL_S)
