@@ -1,4 +1,4 @@
-"""Tests for pi-helper.py (run on the PC: python -m pytest -q pi\\test_pi_helper.py).
+"""Tests for pi-helper.py (run on the PC: python -m pytest -q tests).
 Standard library + pytest only; nothing here touches CNCjs or the Pi."""
 import csv
 import datetime as dt
@@ -12,7 +12,7 @@ import urllib.request
 
 import pytest
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'pi')
 
 
 @pytest.fixture

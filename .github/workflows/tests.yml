@@ -13,12 +13,12 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install pytest
       - name: pi-helper tests
-        run: python -m pytest -q -p no:cacheprovider pi
+        run: python -m pytest -q -p no:cacheprovider tests
       - uses: actions/setup-node@v4
         with:
           node-version: '20'
       - name: grbl-notify syntax and tests
-        run: node --check notifier/grbl-notify.js && node --test notifier/grbl-notify.test.js
+        run: node --check notifier/grbl-notify.js && node --test tests/grbl-notify.test.js
       - name: Shell scripts
         run: shellcheck -S warning pi/*.sh
       - name: PowerShell toolbox parses

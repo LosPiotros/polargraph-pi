@@ -58,7 +58,7 @@ const SERVICES = ['cncjs', 'grbl-notify', 'pi-helper'];
 
 function log(...a) { console.log(new Date().toISOString(), ...a); }
 
-// ---- pure helpers (tested in grbl-notify.test.js) --------------------------
+// ---- pure helpers (tested in tests/grbl-notify.test.js) --------------------------
 
 /** True when date falls in quiet hours like "22-7" (hours, may wrap past midnight). */
 function inQuietHours(date, spec) {

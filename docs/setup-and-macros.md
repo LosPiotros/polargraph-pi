@@ -1,7 +1,7 @@
 # Polargraph helper tools (2026-12-06)
 
 **[PS]** = Windows PowerShell. **[Pi]** = at the `pi@Polargraph:~ $` prompt.
-Files on your PC, in this repository: `tools\` (PC tools) and `pi\` (things that go to the Pi).
+Files on your PC, in this repository: `tools\` (PC tools), `pi\` and `notifier\` (things that go to the Pi).
 None of these open the Uno's serial port.
 
 ## 17. PowerShell toolbox: set up once

@@ -1,85 +1,162 @@
 # polargraph-pi
 
-**Polargraph project:** [TSP art tool](https://github.com/LosPiotros/tsp-art-tool) · [grbl firmware](https://github.com/LosPiotros/polargraph-grbl) · **Raspberry Pi side**
+**Polargraph project:** [TSP art tool](https://github.com/LosPiotros/tsp-art-tool) · [grbl firmware](https://github.com/LosPiotros/polargraph-grbl) · **Raspberry Pi side** (this repo)
 
-Everything around CNCjs on the Raspberry Pi 3B+ that drives the plotter, plus the PowerShell toolbox on the Windows PC.
-**Nothing here opens the Uno's serial port** (that would reset it): everything goes through the CNCjs web API, SSH or the `\\polargraph\gcode` share.
+The small programs around CNCjs on the Raspberry Pi that drives the plotter, plus a PowerShell toolbox for the Windows PC.
+They **watch, check, log and tell you**. They never drive the plotter: CNCjs does that.
 
-| Folder | Runs on | What |
-|---|---|---|
-| [`pi/`](pi) | Pi | helper service, health check, daily backup |
-| [`notifier/`](notifier) | Pi | phone alerts |
-| [`tools/`](tools) | Windows PC | `plotter-*` PowerShell commands |
+<p align="center"><img src="docs/img/overview.svg" alt="The PC or phone sends a G-code file to the Raspberry Pi. On the Pi, CNCjs runs the plot over USB to the Uno; pi-helper and grbl-notify only read from CNCjs. pi-helper shows a status page inside CNCjs; grbl-notify sends pushes to your phone through ntfy.sh." width="100%"></p>
 
-## pi-helper.py: settings backup, plot history, status page
+> **The one rule:** nothing here opens the Uno's serial port. Opening it resets the Uno, and the pen loses its place.
+> Everything goes through the CNCjs web API (read only), SSH, or the `\\polargraph\gcode` share.
 
-Python standard library only. Runs as the `pi-helper` systemd service ([`pi-helper.service`](pi/pi-helper.service)).
+## What you get
 
-- **`$$` backup:** whenever CNCjs sees a `$$` listing that differs from the last one, it is saved as `~/gcode/backup/grbl-settings/grbl-YYYY-MM-DD_HHMMSS.txt`, and the differences go to `changes.log`.
-- **Plot history:** one row per plot in `~/gcode/backup/plots.csv` (start, end, file, lines sent of total, duration, result, pauses).
-- **Status page on port 8001** (a CNCjs Custom Widget): shows only what needs attention, such as `$$` against the expected values, service states, backup times, Pi temperature, power flags, free space, the newest G-code files, the last plots and this month's totals (plots, hours, finished or stopped, the most common stop reason). Read-only, and it never shows the CNCjs secret. It only refreshes while it can be seen.
-- **G-code check:** every newest file gets a small picture of its path, and a check against the firmware: only single-line commands (`G0`/`G1` with X and Y, `G21`, `G90`, `M0`, `M2`) and every point inside the drawing area. A file that fails shows **Don't plot** in red. The area comes from the TSP art tool's engine (`machine-limits.json`, written on the PC by `pi-install-helper`) with the live `$28`/`$29` from the saved `$$`; no machine numbers are kept in this repo.
-- **Time estimate:** "about 2 h 10 m" for each file, from how fast your plotter really drew the last finished plots.
-- `python3 pi-helper.py --status` prints the settings, plots and month totals in the terminal; `python3 pi-helper.py --check FILE.gcode` checks one file.
+<p align="center"><img src="docs/img/a-plot.svg" alt="One plot: send the file and see its check and time estimate; start it in CNCjs; at the M0 pause a push says the plotter is waiting; while drawing, a push only comes if something goes wrong; at the end a push says it is done, and the plot is logged." width="100%"></p>
 
-## grbl-notify.js: phone alerts
+- 🔎 **Check before you plot**: Every new G-code file is checked against the firmware's rules and drawing area. A bad file says **Don't plot** in red.
+- ⏱️ **Know how long it takes**: "about 1 h 18 m", learned from how fast *your* plotter really drew the last plots.
+- 📱 **Pushes to your phone**: Finished, waiting for you, and every kind of trouble. Pushes that can't go out wait and are sent later.
+- 🗂️ **A memory**: Every `$$` change and every plot is logged; daily backups of the Pi's files and settings.
+- 🩺 **A health check**: Power, clock, SD card, services: run it after a reboot and see what needs attention.
 
-Joins CNCjs like a pendant (only once CNCjs already has the port open) and sends [ntfy.sh](https://ntfy.sh) pushes for:
+---
 
-- GRBL `error:` and `ALARM:` lines, with the G-code line number
-- the Uno resetting during a plot, and the plotter locked until `$H`/`$X`
-- the serial port closing or failing during a job
-- a plot that stops moving for 5 minutes (stall) while not paused
-- under-voltage during a plot
-- CNCjs not reachable
-- **info:** a plot finished (with its time), the plotter waiting for you (`M0` pause or `M6` pen change), and the Pi started (with its power and service state)
+## The status page · `pi/pi-helper.py`
 
-Pushes that fail (no internet, ntfy down) wait in `pending-pushes.json` and go out when the connection is back, marked "sent late". In quiet hours, info pushes arrive silently; alarms always ring.
+<img src="docs/img/status-page.png" alt="The status page: settings, services, Pi temperature and backups at the top; the newest G-code files with a small picture of each drawing, a time estimate, and the check result (one file says Don't plot in red); the last plots and this month's totals at the bottom." width="420" align="right">
+
+A small service on the Pi (Python standard library only, runs as `pi-helper`). Add its page to CNCjs as a **Custom Widget** (port 8001) and it shows only what CNCjs itself doesn't:
+
+- **Settings:** the saved `$$` against the values the plotter must have.
+- **The Pi:** services, temperature, power, free space, and the age of the newest backups.
+- **Newest G-code files:** a picture of each path, its length, a time estimate and the check.
+- **Last plots and this month:** plots, hours, finished or stopped, and the most common reason for a stop.
+
+It also keeps, in `~/gcode/backup/`:
+
+- `grbl-settings/`: every new `$$` listing (`grbl-YYYY-MM-DD_HHMMSS.txt`) and a `changes.log`
+- `plots.csv`: one row per plot, with start, end, file, lines done, duration, result, pauses and a note
+
+**The G-code check** allows only single-line drawing: `G0`/`G1` with X and Y, `G21`, `G90`, `M0`, `M2`. It refuses arcs, Z, servo, inch or relative moves, and every point must be inside the drawing area. The area comes from the TSP art tool's engine (`machine-limits.json`, written on the PC by `pi-install-helper`), and `$28`/`$29` from the plotter's own saved `$$`. **No machine numbers are kept in this repo.**
+
+Read-only, with no buttons. It never shows the CNCjs secret, and it only refreshes while you can see it.
 
 ```bash
-cd ~/grbl-notify && npm install socket.io-client@2 jsonwebtoken
-NTFY_TOPIC=your-topic node grbl-notify.js --test   # one test push
+python3 pi-helper.py --status             # settings, last plots, month totals
+python3 pi-helper.py --check FILE.gcode   # check one file (exit code 1 = don't plot)
 ```
 
-Settings come from the environment (put them in the service file on the Pi, never in this repo):
+<br clear="right">
+
+## Phone pushes · `notifier/grbl-notify.js`
+
+<img src="docs/img/pushes.svg" alt="Sample pushes: Polargraph finished, Polargraph waiting, Polargraph stalled (in red), Polargraph Pi started (sent late)." width="300" align="right">
+
+Listens to CNCjs like a pendant (it only joins once CNCjs already has the port open) and sends pushes through [ntfy.sh](https://ntfy.sh). Install the ntfy app on your phone and subscribe to your topic.
+
+**🔴 Alarms** (always ring):
+
+- GRBL `error:` / `ALARM:` lines, with the line number
+- the Uno resetting mid-plot, or locked until `$H`/`$X`
+- the serial port closing or failing during a plot
+- a plot stuck for 5 minutes (stall; a pause doesn't count)
+- under-voltage during a plot
+- CNCjs not reachable
+
+**🟢 Info** (silent in quiet hours):
+
+- plot finished, with its time
+- waiting for you: the `M0` "pen ready?" pause or an `M6` pen change
+- the Pi started, with its power and service state
+
+No internet? Pushes wait in `pending-pushes.json` and go out later, marked *sent late*.
+
+<br clear="right">
+
+Settings live in the service file on the Pi, never in this repo:
 
 | Variable | What |
 |---|---|
 | `NTFY_TOPIC` | your ntfy topic (required) |
-| `NTFY_CLICK` | page to open when you tap a push, for example the CNCjs page or the status page (optional) |
-| `QUIET_HOURS` | for example `22-7`: info pushes are silent then (optional) |
+| `NTFY_CLICK` | page to open when you tap a push, e.g. CNCjs or the status page |
+| `QUIET_HOURS` | e.g. `22-7`: info pushes are silent then |
 | `STALL_MIN` | minutes without progress before a stall alarm (default 5) |
-| `GRBL_PORT`, `CNCJS_URL`, `CNCRC`, `NTFY_QUEUE` | as before; `NTFY_QUEUE` is where unsent pushes wait |
+| `GRBL_PORT` · `CNCJS_URL` · `CNCRC` · `NTFY_QUEUE` | serial port, CNCjs address, CNCjs settings file, where unsent pushes wait |
 
-Tests: `node --test notifier/grbl-notify.test.js` (no packages needed).
+```bash
+cd ~/grbl-notify && npm install socket.io-client@2 jsonwebtoken
+NTFY_TOPIC=your-topic node grbl-notify.js --test   # one test push to your phone
+```
 
-## pi-check.sh: read-only health check
+## Health check and backups · `pi/`
 
-Run it after a reboot. It changes nothing, and asks for sudo once (press Enter to skip). Output goes to the screen and to `~/pi-check.txt`.
+| Script | When | What |
+|---|---|---|
+| `pi-check.sh` | after a reboot (`pi-check` on the PC) | **Read-only.** Power now and since boot, CPU and temperature; the Pi tuning from the [optimization plan](docs/pi-optimization-plan.md); Uno and CNCjs; services; whether the clock synced (the Pi 3B+ has no battery clock); SD card errors and a read-only card. Writes `~/pi-check.txt`. |
+| `pi-files-backup.sh` | every boot (cron) | `~/grbl-notify`, `~/polargraph-tools` and the three service files into `~/gcode/backup/pi-files-<weekday>.tgz` (7 rolling copies) |
+| `cncrc-backup.sh` | daily (cron) | the CNCjs settings (macros, watch folder) into `~/gcode/backup/cncrc-<weekday>.json`, **without** its secret |
 
-Checks: boot time and uptime · under-voltage now and since boot, CPU speed and temperature · the Pi tuning from [`pi-optimization-plan.md`](pi/pi-optimization-plan.md) · Uno and CNCjs · services and tools · the clock synced over the internet (the Pi 3B+ has no battery clock) · SD card errors and a read-only card.
+The backups stay on the SD card until `pi-backup` copies them to the PC.
 
-## pi-files-backup.sh: daily backup
+## PowerShell toolbox · `tools/plotter-tools.ps1`
 
-Archives `~/grbl-notify`, `~/polargraph-tools` and the three service files to `~/gcode/backup/pi-files-<weekday>.tgz`, keeping 7 rolling copies.
-
-## tools/plotter-tools.ps1: PowerShell toolbox (Windows)
-
-Load it from your PowerShell profile (see [`README-tools.md`](tools/README-tools.md)), then type `plotter-help`.
+Load it once from your PowerShell profile ([setup](docs/setup-and-macros.md)), then type `plotter-help`.
 
 | Command | Does |
 |---|---|
-| `pi [cmd]` | SSH to the Pi, or run one command there |
-| `pi-check` | run `pi-check.sh`, save the report on the PC |
+| `pi-send file.gcode` | copy a drawing to the Pi, then show its check and time estimate |
+| `pi-check` | run the health check, save the report on the PC |
 | `pi-power` | under-voltage now and since boot, CPU speed, temperature |
-| `pi-logs [n]` | last *n* log lines of CNCjs, grbl-notify and pi-helper |
-| `pi-reboot` | reboot the Pi (asks first: park the pen at home) |
+| `pi-settings` | `$$` as CNCjs has it, recent changes, last plots |
+| `pi-plots [n]` | the last *n* plots as a table |
+| `pi-logs [n]` | the last *n* log lines of CNCjs, grbl-notify and pi-helper |
 | `pi-backup` | copy `\\polargraph\gcode\backup` to the PC |
-| `pi-settings` | GRBL `$$` as CNCjs has it, recent changes, last plots |
-| `pi-plots [n]` | last *n* plots from the plot history |
-| `pi-send file` | copy a G-code file to the Pi, show its check and time estimate |
-| `pi-install-helper` | install or update pi-helper (with the machine limits) and grbl-notify on the Pi |
+| `pi-reboot` | reboot the Pi (asks first: park the pen at home) |
+| `pi-install-helper` | install or update pi-helper, the machine limits and grbl-notify on the Pi |
+| `pi [cmd]` | SSH to the Pi, or run one command there |
+
+Your own values (the Pi's address, a data folder) go in `$HOME\.plotter-local.ps1`, outside the repo.
+
+## What's where
+
+```
+polargraph-pi/
+├── pi/                        copied to the Pi (~/polargraph-tools)
+│   ├── pi-helper.py           status page, $$ backup, plot history, G-code check
+│   ├── pi-helper.service      its systemd service
+│   ├── pi-check.sh            read-only health check
+│   ├── pi-files-backup.sh     daily backup of the Pi's files
+│   └── cncrc-backup.sh        daily backup of the CNCjs settings (no secret)
+├── notifier/
+│   └── grbl-notify.js         phone pushes (copied to ~/grbl-notify)
+├── tools/                     runs on the Windows PC
+│   ├── plotter-tools.ps1      the pi-* commands
+│   └── export-machine-limits.py   drawing area from the TSP art tool's engine
+├── tests/                     run on the PC and on GitHub
+├── docs/                      setup, CNCjs macros, the Pi optimization plan, pictures
+└── .github/workflows/         tests on every push
+```
+
+## Install or update
+
+On the PC, with no plot running:
+
+```powershell
+pi-install-helper
+```
+
+This copies `pi/` and the notifier to the Pi, writes the machine limits from the TSP art tool's engine (that needs Python with numpy on the PC, like the TSP art tool), and restarts both services. First-time setup of the toolbox and the CNCjs macros is in [docs/setup-and-macros.md](docs/setup-and-macros.md).
+
+## Tests
+
+```bash
+python -m pytest -q tests                  # pi-helper (standard library + pytest)
+node --test tests/grbl-notify.test.js      # grbl-notify (no packages needed)
+```
+
+GitHub runs both on every push, plus shellcheck on the scripts and a parse check of the toolbox.
 
 ## Secrets
 
-None are stored here. The ntfy topic comes from the environment, and the CNCjs secret is read from `~/.cncrc` on the Pi at runtime.
+None are stored here. The ntfy topic comes from the environment, the CNCjs secret is read from `~/.cncrc` on the Pi when needed, and the backups leave it out.

@@ -1,5 +1,5 @@
 # plotter-tools.ps1 - short PowerShell commands for the polargraph.
-# Loaded from your PowerShell profile (see tools\README-tools.md). Type plotter-help for the list.
+# Loaded from your PowerShell profile (see docs\setup-and-macros.md). Type plotter-help for the list.
 # Nothing here opens the Uno's serial port: everything goes through SSH, the share or CNCjs.
 
 $global:PolarPiHost   = 'pi@polargraph'

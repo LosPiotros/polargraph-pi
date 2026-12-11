@@ -674,7 +674,7 @@ h2:first-child{margin-top:0}
 .ok{color:#6cc070}.warn{color:#f0ad4e}.bad{color:#ff6b66;font-weight:bold}
 table{width:100%;border-collapse:collapse;font-size:12px}
 td{padding:2px 4px 2px 0;vertical-align:top;font-variant-numeric:tabular-nums}
-td.f{word-break:break-all}
+td.f{word-break:break-all}td.f .k,td.f .ok,td.f .warn,td.f .bad{word-break:normal;overflow-wrap:break-word}
 .small{font-size:11px;color:#777;margin-top:8px}
 td.pic{width:58px;padding-right:6px}td.pic svg{display:block;background:#333;border-radius:2px}
 </style></head><body>

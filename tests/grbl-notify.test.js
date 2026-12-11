@@ -1,11 +1,11 @@
-// Tests for grbl-notify.js's logic: node --test notifier/grbl-notify.test.js
+// Tests for grbl-notify.js's logic: node --test tests/grbl-notify.test.js
 // Node's own test runner only; nothing here touches CNCjs, ntfy or the plotter.
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const n = require('./grbl-notify.js');
+const n = require('../notifier/grbl-notify.js');
 
 function watch() {
   const sent = [];

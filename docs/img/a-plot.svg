@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="250" viewBox="0 0 880 250" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+  <rect x="0.5" y="0.5" width="879" height="249" rx="12" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="24" y="32" font-size="13" font-weight="700" fill="#57606a" letter-spacing=".5">ONE PLOT, START TO FINISH</text>
+
+  <!-- time line -->
+  <path d="M60 96H820" stroke="#d0d7de" stroke-width="4" stroke-linecap="round"/>
+  <path d="M424 96H700" stroke="#bc4c00" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- steps -->
+  <g text-anchor="middle">
+    <circle cx="80" cy="96" r="16" fill="#ffffff" stroke="#57606a" stroke-width="2"/>
+    <text x="80" y="101" font-size="14" font-weight="700" fill="#57606a">1</text>
+    <text x="80" y="60" font-size="13" font-weight="600" fill="#1f2328">Send the file</text>
+    <text x="80" y="136" font-size="12" fill="#57606a">pi-send copies it</text>
+    <text x="80" y="153" font-size="12" fill="#57606a">to the Pi</text>
+    <rect x="22" y="168" width="116" height="52" rx="8" fill="#f6f8fa" stroke="#d0d7de"/>
+    <text x="80" y="189" font-size="12" fill="#1a7f37" font-weight="600">check OK</text>
+    <text x="80" y="207" font-size="12" fill="#57606a">about 1 h 12 m</text>
+
+    <circle cx="250" cy="96" r="16" fill="#ffffff" stroke="#57606a" stroke-width="2"/>
+    <text x="250" y="101" font-size="14" font-weight="700" fill="#57606a">2</text>
+    <text x="250" y="60" font-size="13" font-weight="600" fill="#1f2328">Start in CNCjs</text>
+    <text x="250" y="136" font-size="12" fill="#57606a">the status page shows</text>
+    <text x="250" y="153" font-size="12" fill="#57606a">its picture and check</text>
+
+    <circle cx="424" cy="96" r="16" fill="#fff8c5" stroke="#9a6700" stroke-width="2"/>
+    <text x="424" y="101" font-size="14" font-weight="700" fill="#9a6700">3</text>
+    <text x="424" y="60" font-size="13" font-weight="600" fill="#1f2328">M0: pen ready?</text>
+    <text x="424" y="136" font-size="12" fill="#57606a">the plotter waits</text>
+    <rect x="360" y="150" width="128" height="34" rx="8" fill="#fff8c5" stroke="#d4a72c"/>
+    <text x="424" y="172" font-size="12" fill="#1f2328">push: waiting</text>
+    <text x="424" y="206" font-size="12" fill="#57606a">press Resume</text>
+
+    <circle cx="562" cy="96" r="16" fill="#bc4c00"/>
+    <text x="562" y="101" font-size="14" font-weight="700" fill="#ffffff">4</text>
+    <text x="562" y="60" font-size="13" font-weight="600" fill="#1f2328">Drawing</text>
+    <text x="562" y="136" font-size="12" fill="#57606a">watched for errors, alarms,</text>
+    <text x="562" y="153" font-size="12" fill="#57606a">a stall, under-voltage</text>
+    <rect x="498" y="166" width="128" height="34" rx="8" fill="#ffebe9" stroke="#ff8182"/>
+    <text x="562" y="188" font-size="12" fill="#1f2328">push if it goes wrong</text>
+
+    <circle cx="720" cy="96" r="16" fill="#1a7f37"/>
+    <text x="720" y="101" font-size="14" font-weight="700" fill="#ffffff">5</text>
+    <text x="720" y="60" font-size="13" font-weight="600" fill="#1f2328">Finished</text>
+    <rect x="652" y="120" width="136" height="34" rx="8" fill="#dafbe1" stroke="#4ac26b"/>
+    <text x="720" y="142" font-size="12" fill="#1f2328">push: done in 1 h 09 m</text>
+    <text x="720" y="176" font-size="12" fill="#57606a">logged in the history,</text>
+    <text x="720" y="193" font-size="12" fill="#57606a">next estimates get better</text>
+  </g>
+  <path d="M820 96m-7-7l7 7-7 7" fill="none" stroke="#d0d7de" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
