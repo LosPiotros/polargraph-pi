@@ -31,7 +31,8 @@ $global:PolarDataDir = "$HOME\Documents\polargraph-data"
 | `pi-backup` | copies `\\polargraph\gcode\backup` (cncrc without the secret, $$ backups, plot history) to `data\backup` |
 | `pi-settings` | the $$ values CNCjs has, recent $$ changes, last plots |
 | `pi-plots` / `pi-plots 50` | plot history as a table |
-| `pi-install-helper` | installs or updates 19+20 on the Pi |
+| `pi-send file.gcode` | copies a G-code file to the Pi's watch folder, then shows pi-helper's check (firmware commands, drawing area) and time estimate |
+| `pi-install-helper` | installs or updates 19+20 on the Pi, with the machine limits from the TSP art tool's engine and the new grbl-notify.js (needs Python with numpy on the PC, like the TSP art tool) |
 
 ## 19 + 20. $$ backup and plot history (service on the Pi)
 Install once, [PS] (asks for the Pi password once):

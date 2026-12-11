@@ -1,0 +1,29 @@
+# On every push: the Pi helper's tests, the notifier's tests, the shell scripts (shellcheck)
+# and the PowerShell toolbox (parse only). Nothing here touches a Pi, CNCjs or ntfy.
+name: tests
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Raspberry Pi OS (bookworm) has Python 3.11
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pytest
+      - name: pi-helper tests
+        run: python -m pytest -q -p no:cacheprovider pi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: grbl-notify syntax and tests
+        run: node --check notifier/grbl-notify.js && node --test notifier/grbl-notify.test.js
+      - name: Shell scripts
+        run: shellcheck -S warning pi/*.sh
+      - name: PowerShell toolbox parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/tools/plotter-tools.ps1", [ref]$null, [ref]$errors)
+          if ($errors) { $errors | ForEach-Object { $_.ToString() }; exit 1 }

@@ -14,6 +14,8 @@ $global:PolarShare    = '\\polargraph\gcode'
 $polarLocalFile = Join-Path $HOME '.plotter-local.ps1'
 if (Test-Path $polarLocalFile) { . $polarLocalFile }
 Remove-Variable polarLocalFile
+# pi-helper's status page (port 8001), from the Pi's name unless .plotter-local.ps1 sets it
+if (-not $global:PolarStatusUrl) { $global:PolarStatusUrl = 'http://' + ($global:PolarPiHost -replace '^.*@', '') + ':8001' }
 
 function plotter-help {
     Write-Host ''
@@ -27,7 +29,8 @@ function plotter-help {
     Write-Host "  (data folder: $global:PolarDataDir)"
     Write-Host '  pi-settings         GRBL $$ as CNCjs has it, recent changes, last plots'
     Write-Host '  pi-plots [n]        last n plots from the plot history (default 15)'
-    Write-Host '  pi-install-helper   install or update the $$ backup + plot history service on the Pi'
+    Write-Host '  pi-send file        copy a G-code file to the Pi, show its check and time estimate'
+    Write-Host '  pi-install-helper   install or update pi-helper, the machine limits and grbl-notify on the Pi'
     Write-Host ''
 }
 
@@ -89,12 +92,54 @@ function pi-plots {
     Import-Csv $csv | Select-Object -Last $Last | Format-Table start, duration, result, percent, pauses, file, note -AutoSize
 }
 
+function pi-send {
+    # Copies one G-code file into the Pi's watch folder (the share), then asks pi-helper for its
+    # check (firmware commands, drawing area) and time estimate. Starting the plot stays in CNCjs.
+    param([Parameter(Mandatory)][string]$File)
+    if (-not (Test-Path -LiteralPath $File -PathType Leaf)) { Write-Host "No such file: $File" -ForegroundColor Red; return }
+    $src = Get-Item -LiteralPath $File
+    if ($src.Extension -notin '.gcode', '.nc', '.ngc', '.gc', '.tap') { Write-Host "$($src.Name) is not a G-code file." -ForegroundColor Red; return }
+    if (-not (Test-Path $global:PolarShare)) { Write-Host "Cannot reach $global:PolarShare (Pi off or share not connected)." -ForegroundColor Red; return }
+    $dst = Join-Path $global:PolarShare $src.Name
+    if (Test-Path -LiteralPath $dst) {
+        $a = Read-Host "$($src.Name) is already on the Pi. Replace it? (y/n)"
+        if ($a -ne 'y') { Write-Host 'Cancelled.'; return }
+    }
+    Copy-Item -LiteralPath $src.FullName $dst -Force
+    $copy = Get-Item -LiteralPath $dst
+    if ($copy.Length -ne $src.Length) { Write-Host 'The copy is incomplete; try again.' -ForegroundColor Red; return }
+    $copy.LastWriteTime = Get-Date        # newest file: first on the status page
+    Write-Host "Copied to $dst" -ForegroundColor Green
+    $url = "$global:PolarStatusUrl/file.json?f=$([uri]::EscapeDataString($src.Name))"
+    $info = $null
+    foreach ($i in 1..10) {               # until pi-helper sees the whole file
+        try { $info = Invoke-RestMethod $url -TimeoutSec 5 } catch { $info = $null }
+        if ($info -and $info.kb -eq [math]::Round($src.Length / 1024)) { break }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $info) { Write-Host "pi-helper did not answer ($global:PolarStatusUrl); check the file there later." -ForegroundColor Yellow; return }
+    $t = [timespan]::FromSeconds([double]$info.est_s)
+    $est = if (-not $info.est_s) { ' (no plot history for an estimate yet)' } elseif ($t.TotalHours -ge 1) { ' about {0} h {1:00} m' -f [math]::Floor($t.TotalHours), $t.Minutes } else { ' about {0} m' -f [math]::Max(1, $t.Minutes) }
+    Write-Host "  $($info.lines) lines, $($info.path_m) m of path,$est"
+    foreach ($e in $info.errors) { Write-Host "  DON'T PLOT: $e" -ForegroundColor Red }
+    foreach ($w in $info.warnings) { Write-Host "  warning: $w" -ForegroundColor Yellow }
+    if (-not $info.errors -and -not $info.warnings) { Write-Host '  check OK' -ForegroundColor Green }
+    Write-Host "  Status page: $global:PolarStatusUrl/"
+}
+
 function pi-install-helper {
     # restarting the helper mid-plot ends that plot's row in the plot history early
-    $a = Read-Host 'No plot running right now? Install and restart pi-helper? (y/n)'
+    $a = Read-Host 'No plot running right now? Install and restart pi-helper and grbl-notify? (y/n)'
     if ($a -ne 'y') { Write-Host 'Cancelled.'; return }
-    ssh $global:PolarPiHost 'mkdir -p ~/polargraph-tools'
-    scp "$global:PolarPiDir\pi-helper.py" "$global:PolarPiDir\pi-helper.service" "$global:PolarPiDir\cncrc-backup.sh" "$global:PolarPiDir\pi-files-backup.sh" "$($global:PolarPiHost):~/polargraph-tools/"
+    ssh $global:PolarPiHost 'mkdir -p ~/polargraph-tools ~/grbl-notify'
+    $files = @("$global:PolarPiDir\pi-helper.py", "$global:PolarPiDir\pi-helper.service", "$global:PolarPiDir\cncrc-backup.sh", "$global:PolarPiDir\pi-files-backup.sh")
+    # the firmware drawing area for the G-code check, taken from the TSP art tool's engine
+    $limits = Join-Path $env:TEMP 'machine-limits.json'
+    python "$global:PolarToolsDir\export-machine-limits.py" $limits
+    if ($LASTEXITCODE -eq 0) { $files += $limits } else { Write-Host 'Machine limits not exported: the G-code check will only check commands.' -ForegroundColor Yellow }
+    scp @files "$($global:PolarPiHost):~/polargraph-tools/"
     if ($LASTEXITCODE -ne 0) { Write-Host 'Could not copy the helper to the Pi.' -ForegroundColor Red; return }
-    ssh -t $global:PolarPiHost 'sudo install -m 644 ~/polargraph-tools/pi-helper.service /etc/systemd/system/pi-helper.service && sudo systemctl daemon-reload && sudo systemctl enable pi-helper && sudo systemctl restart pi-helper && sleep 3 && systemctl is-active pi-helper && journalctl -u pi-helper -n 5 --no-pager -o cat'
+    scp "$global:PolarDir\notifier\grbl-notify.js" "$($global:PolarPiHost):~/grbl-notify/"
+    if ($LASTEXITCODE -ne 0) { Write-Host 'Could not copy grbl-notify.js to the Pi.' -ForegroundColor Red; return }
+    ssh -t $global:PolarPiHost 'sudo install -m 644 ~/polargraph-tools/pi-helper.service /etc/systemd/system/pi-helper.service && sudo systemctl daemon-reload && sudo systemctl enable pi-helper && sudo systemctl restart pi-helper grbl-notify && sleep 3 && systemctl is-active pi-helper grbl-notify && journalctl -u pi-helper -u grbl-notify -n 8 --no-pager -o cat'
 }

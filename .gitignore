@@ -11,3 +11,8 @@ pi/backup/
 # private values live in $HOME\.plotter-local.ps1, never here
 *.local.ps1
 .plotter-local.ps1
+
+# written at install time (pi-install-helper), never kept in git
+machine-limits.json
+# pushes waiting for the internet (grbl-notify on the Pi)
+pending-pushes.json

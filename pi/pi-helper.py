@@ -9,8 +9,14 @@
      (start, end, file, lines sent of total, duration, result, pauses).
   3. Status page on port 8001 (HTTP_PORT, 0 = off) for a CNCjs Custom Widget, with only what
      CNCjs doesn't show: saved $$ against the expected key values, service states and backup
-     times, Pi temperature / power flags / uptime / free space, newest G-code files, last plots,
-     last $$ change. Read-only: no buttons, and it never shows the CNCjs secret.
+     times, Pi temperature / power flags / uptime / free space, newest G-code files (each with
+     a check against the firmware's rules and drawing area, a time estimate from the plot
+     history, and a small picture of its path), last plots, this month's plot statistics, last
+     $$ change. Read-only: no buttons, and it never shows the CNCjs secret.
+
+The G-code check uses the firmware drawing area from machine-limits.json (written on the PC from
+the TSP art tool's engine by tools/export-machine-limits.py, copied here by pi-install-helper)
+and the live $28/$29 from the saved $$. Without that file only the commands are checked.
 
 It only reads CNCjs's web API (GET /api/controllers on localhost) with a token made from the
 secret in ~/.cncrc. It never opens the serial port (opening it would reset the Uno) and never
@@ -18,15 +24,19 @@ sends anything to the plotter. Python standard library only.
 
   python3 pi-helper.py              run (normally the pi-helper systemd service)
   python3 pi-helper.py --status     print what CNCjs reports now, the saved settings and the last plots
+  python3 pi-helper.py --check F    check one G-code file (commands, drawing area) and estimate its time
 """
 import base64
+import collections
 import csv
 import datetime as dt
 import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
+import statistics
 import subprocess
 import sys
 import threading
@@ -41,9 +51,12 @@ URL = os.environ.get('CNCJS_URL', 'http://localhost:8000')
 BACKUP = os.environ.get('BACKUP_DIR', os.path.join(HOME, 'gcode', 'backup'))
 SETTINGS_DIR = os.path.join(BACKUP, 'grbl-settings')
 PLOTS = os.path.join(BACKUP, 'plots.csv')
-POLL_S = float(os.environ.get('POLL_S', '1'))
+POLL_S = float(os.environ.get('POLL_S', '1'))              # while a plot runs
+IDLE_POLL_S = float(os.environ.get('IDLE_POLL_S', '5'))    # otherwise (less work for the Pi)
 HTTP_PORT = int(os.environ.get('HTTP_PORT', '8001'))
 GCODE_DIR = os.environ.get('GCODE_DIR', os.path.join(HOME, 'gcode'))
+LIMITS = os.environ.get('MACHINE_LIMITS',
+                        os.path.join(os.path.dirname(os.path.abspath(__file__)), 'machine-limits.json'))
 # $$ values that must not change (PROJECT_STATE section 2); the status page shows any difference.
 # On the PC, tools\check_machine_values.py checks this list against PROJECT_STATE.
 EXPECTED = {'$1': 255, '$3': 0, '$28': 645, '$29': 174.4, '$100': 80, '$101': 80,
@@ -72,6 +85,16 @@ def make_token(secret, name='pi-helper', days=30):
     return f'{head}.{body}.{_b64(sig)}'
 
 
+_TOKEN = {'secret': None, 'token': None, 't': 0.0}
+
+
+def token_for(secret):
+    """The same token for a day (signing one every poll is wasted work on a slow Pi)."""
+    if _TOKEN['secret'] != secret or time.time() - _TOKEN['t'] > 86400:
+        _TOKEN.update(secret=secret, token=make_token(secret), t=time.time())
+    return _TOKEN['token']
+
+
 def read_secret():
     with open(CNCRC, encoding='utf-8') as f:
         return json.load(f)['secret']
@@ -79,7 +102,7 @@ def read_secret():
 
 def controllers(secret, timeout=5):
     req = urllib.request.Request(URL.rstrip('/') + '/api/controllers',
-                                 headers={'Authorization': 'Bearer ' + make_token(secret)})
+                                 headers={'Authorization': 'Bearer ' + token_for(secret)})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         data = json.loads(r.read().decode('utf-8'))
     return data if isinstance(data, list) else []
@@ -141,7 +164,7 @@ def save_settings(values, now):
         return []
     os.makedirs(SETTINGS_DIR, exist_ok=True)
     order = sorted(values, key=lambda k: int(k[1:]))
-    stamp = now.strftime('%Y-%m-%d_%H%M')
+    stamp = now.strftime('%Y-%m-%d_%H%M%S')    # seconds: two changes in one minute keep both files
     with open(os.path.join(SETTINGS_DIR, f'grbl-{stamp}.txt'), 'w', encoding='utf-8') as f:
         f.write(''.join(f'{k}={values[k]}\n' for k in order))
     if old is None:
@@ -260,9 +283,251 @@ class PlotTracker:
                 return
         if key is not None and info['state'] in ('running', 'paused') and not info['finish_ms']:
             self.key, self.info, self.last_state = key, info, info['state']
-            if (time.time() * 1000 - info['start_ms']) > 3 * POLL_S * 1000:
+            if (time.time() * 1000 - info['start_ms']) > 3 * max(POLL_S, IDLE_POLL_S) * 1000:
                 self.note = 'helper joined while running'
             log('plot started:', info['file'])
+
+
+# ---------------------------------------------------------------- G-code check, time estimate, picture
+# What the polargraph firmware (20261206 build) accepts, the same rule as the TSP art tool's
+# test_gcode_guard.py: G21, G90, M0, M2, "G1 F..", and G0/G1 with both X and Y (F optional).
+# No arcs, Z, servo or spindle commands, inches or relative moves. Comments are fine: CNCjs
+# strips them before sending. The pen never lifts, so every G0 draws a (fast) line too: one to
+# the start and one back home at the end are expected, more get a warning.
+_WORD = re.compile(r'([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))')
+_ALONE = {('G', 21.0), ('G', 90.0), ('M', 0.0), ('M', 2.0)}
+THUMB_POINTS = 1500     # points sent for the picture of a file's path
+SHOW_BAD = 3            # refused lines quoted in the check
+
+
+def machine_limits():
+    """Firmware drawing area from machine-limits.json, with $28/$29 from the saved $$ when there
+    is one (the live machine wins over the engine's defaults). None when the file is missing."""
+    try:
+        with open(LIMITS, encoding='utf-8') as f:
+            lim = json.load(f)
+        out = {k: float(lim[k]) for k in ('area_x_margin', 'area_y_min', 'area_y_max', 'm28', 'm29')}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    saved = latest_settings() or {}
+    for key, name in (('$28', 'm28'), ('$29', 'm29')):
+        v = _num(str(saved.get(key, '')))
+        if isinstance(v, float):
+            out[name] = v
+    return out
+
+
+def _code(line):
+    """The G-code of one line without comments, upper case."""
+    return re.sub(r'\(.*?\)', '', line.split(';', 1)[0]).strip().upper()
+
+
+def _line_ok(code):
+    """(allowed, move) for one line: move is (x, y, is_g0) for a G0/G1 with X and Y, else None."""
+    words = _WORD.findall(code)
+    if not words or _WORD.sub('', code).strip():
+        return False, None
+    try:
+        cmd = [(k, float(v)) for k, v in words]
+    except ValueError:
+        return False, None
+    head, rest = cmd[0], dict(cmd[1:])
+    if head in _ALONE:
+        return len(cmd) == 1, None
+    if head not in (('G', 0.0), ('G', 1.0)) or len(rest) != len(cmd) - 1 or set(rest) - {'X', 'Y', 'F'}:
+        return False, None
+    if 'X' in rest and 'Y' in rest:
+        return True, (rest['X'], rest['Y'], head == ('G', 0.0))
+    return head == ('G', 1.0) and set(rest) == {'F'}, None
+
+
+def analyse(path, limits=None):
+    """One pass over a G-code file: line count, path length (mm, G0 and G1), the box of the
+    path, a thinned path for the picture, and the check (errors: don't plot it; warnings)."""
+    n = moves = g0 = n_bad = n_out = 0
+    first_out = None
+    bad, pts = [], []
+    length, last, prev = 0.0, '', None
+    if limits:
+        x_lo, x_hi = limits['area_x_margin'], limits['m28'] - limits['area_x_margin']
+        y_top, y_bot = limits['area_y_min'], limits['area_y_max']
+        dx, dy = limits['m28'] / 2, limits['m29']
+    with open(path, encoding='utf-8', errors='replace') as f:
+        for n, raw in enumerate(f, 1):
+            code = _code(raw)
+            if not code:
+                continue
+            last = code
+            ok, move = _line_ok(code)
+            if not ok:
+                n_bad += 1
+                if len(bad) < SHOW_BAD:
+                    bad.append(f'line {n}: {code[:40]}')
+                continue
+            if move is None:
+                continue
+            x, y, fast = move
+            moves += 1
+            # the engine's own G0s: the first move, and the return home (X0 Y0) at the end
+            g0 += fast and moves > 1 and (x, y) != (0.0, 0.0)
+            if prev is not None:
+                length += ((x - prev[0]) ** 2 + (y - prev[1]) ** 2) ** 0.5
+            prev = (x, y)
+            pts.append(prev)
+            if limits and not (x_lo <= x + dx <= x_hi and y_top <= y + dy <= y_bot):
+                n_out += 1
+                first_out = first_out or n
+    errors, warnings = [], []
+    if n_bad:
+        errors.append(f'{n_bad} line(s) the firmware refuses (only G0/G1 X Y, G21, G90, M0, M2): '
+                      + ', '.join(bad))
+    if not moves:
+        errors.append('no drawing moves')
+    if limits is None:
+        warnings.append('drawing area not checked: machine-limits.json is missing '
+                        '(run pi-install-helper on the PC)')
+    elif n_out:
+        errors.append(f'{n_out} point(s) outside the drawing area (machine X {x_lo:.0f}-{x_hi:.0f}, '
+                      f'Y {y_top:.0f}-{y_bot:.0f} mm), first at line {first_out}')
+    if g0:
+        warnings.append(f'{g0} extra G0 move(s): the pen stays down, so each one draws a fast line')
+    if moves and last != 'M2':
+        warnings.append('does not end with M2')
+    step = max(1, -(-len(pts) // THUMB_POINTS))
+    thin = pts[::step] + (pts[-1:] if pts and (len(pts) - 1) % step else [])
+    box = ([min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts),
+            max(p[1] for p in pts)] if pts else None)
+    return {'lines': n, 'moves': moves, 'path_mm': round(length), 'box': box,
+            'points': [[round(a, 1), round(b, 1)] for a, b in thin],
+            'errors': errors, 'warnings': warnings}
+
+
+_GINFO = {}     # path -> (mtime, size, limits, result): each file is read once, not every 5 s
+
+
+def gcode_info(path, limits=None):
+    """analyse() of a file, cached; None when it cannot be read."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    hit = _GINFO.get(path)
+    if hit and hit[:3] == (st.st_mtime, st.st_size, limits):
+        return hit[3]
+    try:
+        info = analyse(path, limits)
+    except OSError:
+        return None
+    _GINFO[path] = (st.st_mtime, st.st_size, limits, info)
+    return info
+
+
+_ROWS = {'m': None, 'rows': []}
+
+
+def plot_rows():
+    """All rows of plots.csv (cached until the file changes)."""
+    try:
+        m = os.path.getmtime(PLOTS)
+    except OSError:
+        return []
+    if _ROWS['m'] != m:
+        try:
+            with open(PLOTS, encoding='utf-8') as f:
+                _ROWS.update(m=m, rows=list(csv.DictReader(f)))
+        except OSError:
+            return []
+    return _ROWS['rows']
+
+
+def dur_s(text):
+    """'1:02:03' -> 3723 seconds (0 when it cannot be read)."""
+    try:
+        h, m, s = (int(x) for x in str(text).split(':'))
+    except ValueError:
+        return 0
+    return h * 3600 + m * 60 + s
+
+
+def plot_rates(limits=None, n=10):
+    """How fast this plotter really draws, from the last n finished plots of at least a minute:
+    (mm per second, lines per second), each the median, None when there is no history. Mm per
+    second only counts plots whose file is still in ~/gcode."""
+    mm, ln = [], []
+    for r in reversed(plot_rows()):
+        sec = dur_s(r.get('duration'))
+        if r.get('result') != 'finished' or sec < 60:
+            continue
+        try:
+            total = int(r.get('lines_total') or 0)
+        except ValueError:
+            total = 0
+        if total:
+            ln.append(total / sec)
+        info = gcode_info(os.path.join(GCODE_DIR, os.path.basename(r.get('file') or '')), limits)
+        if info and info['path_mm']:
+            mm.append(info['path_mm'] / sec)
+        if len(ln) >= n:
+            break
+    return (statistics.median(mm) if mm else None, statistics.median(ln) if ln else None)
+
+
+def estimate_s(info, rates):
+    """Seconds a file should take on this plotter, or None (no history yet)."""
+    if not info:
+        return None
+    mm_s, ln_s = rates
+    if mm_s and info['path_mm']:
+        return round(info['path_mm'] / mm_s)
+    if ln_s and info['lines']:
+        return round(info['lines'] / ln_s)
+    return None
+
+
+def plot_stats(today=None):
+    """This month's plots: count, finished, stopped, hours, and the most common stop reason."""
+    month = (today or dt.date.today()).strftime('%Y-%m')
+    rows = [r for r in plot_rows() if (r.get('start') or '').startswith(month)]
+    done = sum(r.get('result') == 'finished' for r in rows)
+    reasons = collections.Counter()
+    for r in rows:
+        if r.get('result') != 'finished':
+            notes = [x for x in (r.get('note') or '').split('; ') if x and 'joined' not in x]
+            reasons.update(notes or ['no reason noted (stopped in CNCjs?)'])
+    top = reasons.most_common(1)
+    return {'month': month, 'plots': len(rows), 'finished': done, 'stopped': len(rows) - done,
+            'hours': round(sum(dur_s(r.get('duration')) for r in rows) / 3600, 1),
+            'top_stop': f'{top[0][0]} ({top[0][1]})' if top else None}
+
+
+def file_summary(path, rates, limits):
+    """One G-code file for the status page (without the path points: see file.json)."""
+    st = os.stat(path)
+    info = gcode_info(path, limits) or {}
+    return {'file': os.path.basename(path), 'kb': round(st.st_size / 1024), 'date': _stamp(st.st_mtime),
+            'lines': info.get('lines'), 'path_m': round(info.get('path_mm', 0) / 1000, 1),
+            'est_s': estimate_s(info, rates), 'errors': info.get('errors', ['cannot be read']),
+            'warnings': info.get('warnings', []), 'key': f'{int(st.st_mtime)}-{st.st_size}'}
+
+
+def gcode_path(name):
+    """Full path of a G-code file in ~/gcode by its bare name, or None (no folders, no other files)."""
+    if not name or name != os.path.basename(name) or not name.lower().endswith(GCODE_EXT):
+        return None
+    path = os.path.join(GCODE_DIR, name)
+    return path if os.path.isfile(path) else None
+
+
+def file_data(name):
+    """file.json: the summary of one file plus its thinned path and box, for the picture."""
+    path = gcode_path(name)
+    if path is None:
+        return None
+    limits = machine_limits()
+    out = file_summary(path, plot_rates(limits), limits)
+    info = gcode_info(path, limits) or {}
+    out.update(points=info.get('points', []), box=info.get('box'))
+    return out
 
 
 # ---------------------------------------------------------------- 3. status page
@@ -352,22 +617,7 @@ def settings_check():
     return {'saved': _stamp(os.path.getmtime(os.path.join(SETTINGS_DIR, 'latest.json'))), 'bad': bad}
 
 
-_LINES = {}     # path -> (mtime, size, line count): count each file once, not every 5 s
-
-
-def line_count(path, mtime, size):
-    hit = _LINES.get(path)
-    if hit and hit[:2] == (mtime, size):
-        return hit[2]
-    n = 0
-    with open(path, 'rb') as f:
-        for block in iter(lambda: f.read(1 << 16), b''):
-            n += block.count(b'\n')
-    _LINES[path] = (mtime, size, n)
-    return n
-
-
-def newest_gcode(n=3):
+def newest_gcode(n=3, rates=(None, None), limits=None):
     try:
         files = [e for e in os.scandir(GCODE_DIR)
                  if e.is_file() and e.name.lower().endswith(GCODE_EXT)]
@@ -375,13 +625,10 @@ def newest_gcode(n=3):
         return []
     out = []
     for e in sorted(files, key=lambda e: e.stat().st_mtime, reverse=True)[:n]:
-        st = e.stat()
         try:
-            lines = line_count(e.path, st.st_mtime, st.st_size)
+            out.append(file_summary(e.path, rates, limits))
         except OSError:
-            lines = None
-        out.append({'file': e.name, 'kb': round(st.st_size / 1024), 'lines': lines,
-                    'date': _stamp(st.st_mtime)})
+            pass
     return out
 
 
@@ -403,12 +650,14 @@ def services():
 
 def page_data():
     """Only what CNCjs's own widgets don't show (its G-code widget has lines and times)."""
+    limits = machine_limits()
     return {'time': dt.datetime.now().strftime('%H:%M:%S'), 'settings': settings_check(),
             'services': services(),
             'backups': {'pi_files': _newest(BACKUP, 'pi-files-', '.tgz'),
                         'grbl': _newest(SETTINGS_DIR, 'grbl-', '.txt')},
-            'pi': pi_health(), 'files': newest_gcode(),
-            'plots': last_plots(), 'change': last_change()}
+            'pi': pi_health(), 'files': newest_gcode(rates=plot_rates(limits), limits=limits),
+            'limits': limits is not None, 'plots': last_plots(), 'stats': plot_stats(),
+            'change': last_change()}
 
 
 PAGE = """<!DOCTYPE html>
@@ -427,6 +676,7 @@ table{width:100%;border-collapse:collapse;font-size:12px}
 td{padding:2px 4px 2px 0;vertical-align:top;font-variant-numeric:tabular-nums}
 td.f{word-break:break-all}
 .small{font-size:11px;color:#777;margin-top:8px}
+td.pic{width:58px;padding-right:6px}td.pic svg{display:block;background:#333;border-radius:2px}
 </style></head><body>
 <h2>Status</h2><div id="status">...</div>
 <h2>Newest G-code in ~/gcode</h2><div id="files">...</div>
@@ -464,20 +714,53 @@ function show(d){
     d.backups.pi_files&&d.backups.grbl?'':'warn'));
   if(d.change)n.push(row('Last $$ change',d.change.slice(5)));
   fill('status',n);
+  // Files: a picture of the path, the firmware check, and how long it should take here
   if(!d.files.length)fill('files',[el('div','k','none')]);
-  else{var ft=el('table');d.files.forEach(function(f){var tr=el('tr');
-    tr.appendChild(el('td','',(f.date||'').slice(5)));tr.appendChild(el('td','f',f.file));
-    tr.appendChild(el('td','v',(f.lines==null?'?':f.lines.toLocaleString('en').replace(/,/g,' '))+' l'));
-    tr.appendChild(el('td','v',(f.kb<1?'<1':f.kb)+' KB'));ft.appendChild(tr)});fill('files',[ft])}
-  if(!d.plots.length)fill('plots',[el('div','k','none yet')]);
+  else{var ft=el('table'),keep={};d.files.forEach(function(f){var tr=el('tr'),pic=el('td','pic'),
+      info=el('td','f');keep[f.file+f.key]=1;thumb(f,pic);tr.appendChild(pic);
+    info.appendChild(el('div','',f.file));
+    info.appendChild(el('div','k',(f.date||'').slice(5)+' \\u00b7 '+
+      (f.lines==null?'?':f.lines.toLocaleString('en').replace(/,/g,' '))+' lines \\u00b7 '+f.path_m+' m'+
+      (f.est_s?' \\u00b7 about '+hm(f.est_s):'')));
+    f.errors.forEach(function(e){info.appendChild(el('div','bad','Don\\u2019t plot: '+e))});
+    f.warnings.forEach(function(w){info.appendChild(el('div','warn',w))});
+    if(!f.errors.length&&!f.warnings.length)info.appendChild(el('div','ok','check OK'));
+    tr.appendChild(info);ft.appendChild(tr)});
+    Object.keys(pics).forEach(function(k){if(!keep[k])delete pics[k]});fill('files',[ft])}
+  var pl=[];
+  if(!d.plots.length)pl.push(el('div','k','none yet'));
   else{var t=el('table');d.plots.forEach(function(r){var tr=el('tr');
     tr.appendChild(el('td','',r.start.slice(5)));tr.appendChild(el('td','',r.duration));
     tr.appendChild(el('td',r.result==='finished'?'ok':'warn',r.result==='finished'?'done':(r.percent?r.percent+'%':r.result||'?')));
-    tr.appendChild(el('td','f',r.file));t.appendChild(tr)});fill('plots',[t])}
+    tr.appendChild(el('td','f',r.file));t.appendChild(tr)});pl.push(t)}
+  var st=d.stats;
+  if(st.plots){pl.push(row('This month',st.plots+' plots \\u00b7 '+st.finished+' done \\u00b7 '+
+      st.stopped+' stopped \\u00b7 '+st.hours+' h',st.stopped?'':'ok'));
+    if(st.top_stop)pl.push(row('Stops mostly',st.top_stop,'warn'))}
+  fill('plots',pl);
   document.getElementById('foot').textContent='Updated '+d.time;
 }
-function tick(){fetch('status.json',{cache:'no-store'}).then(function(r){return r.json()}).then(show)
+function hm(s){var h=Math.floor(s/3600),m=Math.round(s/60)%60;return h?h+' h '+m+' m':Math.max(m,1)+' m'}
+// pictures: fetched once per file version, then kept
+var pics={};
+function draw(d){var NS='http://www.w3.org/2000/svg',s=document.createElementNS(NS,'svg'),b=d.box;
+  s.setAttribute('width','56');s.setAttribute('height','56');
+  if(!b||!d.points.length)return s;
+  var w=Math.max(b[2]-b[0],1),h=Math.max(b[3]-b[1],1),pad=Math.max(w,h)*0.04;
+  s.setAttribute('viewBox',[b[0]-pad,b[1]-pad,w+2*pad,h+2*pad].join(' '));
+  var p=document.createElementNS(NS,'polyline');
+  p.setAttribute('points',d.points.map(function(q){return q[0]+','+q[1]}).join(' '));
+  p.setAttribute('fill','none');p.setAttribute('stroke','#ddd');p.setAttribute('stroke-width','0.7');
+  p.setAttribute('vector-effect','non-scaling-stroke');s.appendChild(p);return s}
+function thumb(f,td){var k=f.file+f.key;
+  if(pics[k]){td.appendChild(pics[k].cloneNode(true));return}
+  fetch('file.json?f='+encodeURIComponent(f.file),{cache:'no-store'}).then(function(r){return r.json()})
+    .then(function(d){pics[k]=draw(d);td.appendChild(pics[k].cloneNode(true))}).catch(function(){})}
+// refresh every 5 s, but only while the page can be seen (less work for the Pi)
+function tick(){if(document.hidden)return;
+  fetch('status.json',{cache:'no-store'}).then(function(r){return r.json()}).then(show)
   .catch(function(){document.getElementById('foot').textContent='pi-helper not reachable'})}
+document.addEventListener('visibilitychange',function(){if(!document.hidden)tick()});
 tick();setInterval(tick,5000);
 </script></body></html>
 """
@@ -485,12 +768,20 @@ tick();setInterval(tick,5000);
 
 class StatusHandler(BaseHTTPRequestHandler):
     def do_GET(self):
-        path = urllib.parse.urlparse(self.path).path    # CNCjs adds ?token=...: ignored
+        url = urllib.parse.urlparse(self.path)     # CNCjs adds ?token=...: ignored
+        path = url.path
         if path in ('/', '/index.html'):
             body, ctype = PAGE.encode('utf-8'), 'text/html; charset=utf-8'
-        elif path == '/status.json':
+        elif path in ('/status.json', '/file.json'):
             try:
-                body = json.dumps(page_data()).encode('utf-8')
+                if path == '/status.json':
+                    data = page_data()
+                else:                       # one file in ~/gcode by bare name (pi-send, the pictures)
+                    data = file_data(urllib.parse.parse_qs(url.query).get('f', [''])[0])
+                    if data is None:
+                        self.send_error(404)
+                        return
+                body = json.dumps(data).encode('utf-8')
             except Exception as e:
                 log('status page error:', repr(e))
                 self.send_error(500)
@@ -558,6 +849,30 @@ def status_report():
             print('(none yet)')
     except OSError:
         print('(none yet)')
+    st = plot_stats()
+    if st['plots']:
+        print(f"\nThis month: {st['plots']} plots, {st['finished']} finished, {st['stopped']} stopped, "
+              f"{st['hours']} h" + (f"; stops mostly: {st['top_stop']}" if st['top_stop'] else ''))
+
+
+def check_report(path):
+    """--check FILE: the same check and estimate the status page shows. Exit code 1 on errors."""
+    limits = machine_limits()
+    info = gcode_info(path, limits)
+    if info is None:
+        print('Cannot read', path)
+        return 1
+    est = estimate_s(info, plot_rates(limits))
+    print(f"{os.path.basename(path)}: {info['lines']} lines, {info['moves']} moves, "
+          f"{info['path_mm'] / 1000:.1f} m of path" +
+          (f', about {fmt_dur(est)} on this plotter' if est else ', no plot history for an estimate yet'))
+    for e in info['errors']:
+        print('  DON\'T PLOT:', e)
+    for w in info['warnings']:
+        print('  warning:', w)
+    if not info['errors'] and not info['warnings']:
+        print('  check OK')
+    return 1 if info['errors'] else 0
 
 
 def run():
@@ -590,11 +905,16 @@ def run():
                 tracker.update(st, now)
         except Exception as e:                  # never die on one bad answer
             log('error:', repr(e))
-        time.sleep(POLL_S)
+        time.sleep(POLL_S if tracker.key is not None else IDLE_POLL_S)
 
 
 if __name__ == '__main__':
     if '--status' in sys.argv:
         status_report()
+    elif '--check' in sys.argv:
+        i = sys.argv.index('--check')
+        if i + 1 >= len(sys.argv):
+            sys.exit('usage: pi-helper.py --check FILE.gcode')
+        sys.exit(check_report(sys.argv[i + 1]))
     else:
         run()

@@ -15,7 +15,7 @@ S(){ [ $SUDO = 1 ] && sudo -n "$@"; }
 
 s "BOOT"
 INFO "now: $(date '+%F %T %Z'), up since $(uptime -s) ($(uptime -p))"
-INFO "pi-check.sh 2026-12-06b, sudo: $([ $SUDO = 1 ] && echo yes || echo 'SKIPPED (no password)')"
+INFO "pi-check.sh 2026-12-11, sudo: $([ $SUDO = 1 ] && echo yes || echo 'SKIPPED (no password)')"
 
 s "POWER (hardware: your own time)"
 t=$(vcgencmd get_throttled | cut -d= -f2); v=$((t))
@@ -45,7 +45,7 @@ s "UNO AND CNCJS"
 lsusb | grep -qi '2341:0043' && OK "Uno on USB" || NO "Uno not seen on USB"
 INFO "USB disconnects this boot: $(journalctl -k -b --no-pager 2>/dev/null | grep -ci 'usb .*disconnect')"
 p=$(pgrep -f 'bin/cncjs' | head -1)
-[ -n "$p" ] && ls -l /proc/$p/fd 2>/dev/null | grep -q ttyACM && OK "CNCjs has the Uno port open" || INFO "CNCjs has no serial port open (connect in the CNCjs page)"
+[ -n "$p" ] && find "/proc/$p/fd" -lname "*ttyACM*" 2>/dev/null | grep -q . && OK "CNCjs has the Uno port open" || INFO "CNCjs has no serial port open (connect in the CNCjs page)"
 INFO "CNCjs warnings/errors this boot:"
 journalctl -u cncjs -b --no-pager -o cat 2>/dev/null | grep -iE 'error|warn' | grep -v padLevels | tail -5 | sed 's/^/        /'
 
@@ -87,6 +87,16 @@ g=$(ls -t ~/gcode/backup/grbl-settings/grbl-*.txt 2>/dev/null | head -1)
 INFO "19 last settings change: $(tail -1 ~/gcode/backup/grbl-settings/changes.log 2>/dev/null || echo none)"
 n=0; [ -f ~/gcode/backup/plots.csv ] && n=$(($(wc -l < ~/gcode/backup/plots.csv) - 1))
 INFO "20 plots logged: $n$([ $n -gt 0 ] && echo ", last: $(tail -1 ~/gcode/backup/plots.csv)")"
+
+s "CLOCK AND SD CARD"
+# no battery clock on the Pi 3B+: without internet at boot the time (and every log and backup date) is wrong
+n=$(timedatectl show -p NTPSynchronized --value 2>/dev/null)
+[ "$n" = "yes" ] && OK "clock synced over the internet ($(date '+%F %T'))" || WARN "clock NOT synced ($(date '+%F %T')): plot history and backup times may be wrong"
+# a wearing-out SD card shows read/write errors first, then turns read-only
+e=$(journalctl -k -b --no-pager 2>/dev/null | grep -ciE 'mmc[0-9]+:.*(error|timeout)|I/O error.*mmcblk|mmcblk.*I/O error|EXT4-fs error')
+[ "${e:-0}" -eq 0 ] && OK "no SD card errors this boot" || WARN "$e SD card error line(s) this boot (card wearing out? journalctl -k -b | grep -iE 'mmc|I/O|EXT4')"
+o=$(findmnt -no OPTIONS / 2>/dev/null)
+case ",$o," in *,ro,*) NO "root file system is READ-ONLY: SD card trouble, back up ~/gcode now";; *) OK "root file system writable";; esac
 
 s "OTHER"
 f=$(systemctl --failed --no-legend --plain | awk '{print $1}' | tr '\n' ' ')
